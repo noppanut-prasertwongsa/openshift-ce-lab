@@ -5,6 +5,7 @@ import time
 
 import psycopg2
 from flask import Flask, jsonify, request
+from psycopg2.pool import ThreadedConnectionPool
 
 app = Flask(__name__)
 
@@ -17,20 +18,40 @@ DB_PORT = int(os.environ.get("DB_PORT", "5432"))
 DB_NAME = os.environ.get("DB_NAME", "cedb")
 DB_USER = os.environ.get("DB_USER", "ceuser")
 DB_PASS = os.environ.get("DB_PASS", "")
+DB_POOL_MIN = int(os.environ.get("DB_POOL_MIN", "1"))
+DB_POOL_MAX = int(os.environ.get("DB_POOL_MAX", "5"))
 
+_pool_lock = threading.Lock()
+_pool = None
 _table_lock = threading.Lock()
 _table_ready = False
 
 
-def get_conn():
-  return psycopg2.connect(
-      host=DB_HOST,
-      port=DB_PORT,
-      dbname=DB_NAME,
-      user=DB_USER,
-      password=DB_PASS,
-      connect_timeout=3,
-  )
+def get_pool():
+  global _pool
+  if _pool is not None:
+    return _pool
+  with _pool_lock:
+    if _pool is None:
+      _pool = ThreadedConnectionPool(
+          minconn=DB_POOL_MIN,
+          maxconn=DB_POOL_MAX,
+          host=DB_HOST,
+          port=DB_PORT,
+          dbname=DB_NAME,
+          user=DB_USER,
+          password=DB_PASS,
+          connect_timeout=3,
+      )
+  return _pool
+
+
+def release_conn(p, conn, rollback=False):
+  if p is None or conn is None:
+    return
+  if rollback and not conn.closed:
+    conn.rollback()
+  p.putconn(conn, close=bool(conn.closed))
 
 
 def ensure_table(conn):
@@ -63,16 +84,19 @@ def is_authorized():
 
 @app.get("/health")
 def health():
+  # ไม่เช็ก DB ใน liveness/readiness เพื่อให้ DB สะดุดแล้วไม่ลาก Pod api2 รีสตาร์ทตายตาม
   return jsonify({"status": "ok", "service": "api2", "pod": POD_NAME})
 
 
 @app.get("/")
 def index():
   return jsonify({
+      "version": "v4a-pool",
       "service": "api2",
       "env": ENV_NAME,
       "pod": POD_NAME,
       "db_host": f"{DB_HOST}:{DB_PORT}/{DB_NAME}",
+      "db_pool": f"threaded({DB_POOL_MIN}..{DB_POOL_MAX})",
       "endpoints": ["/health", "/hello", "/calculate (POST)", "/history?limit=10"],
   })
 
@@ -92,9 +116,12 @@ def history():
     limit = max(1, min(int(request.args.get("limit", "10")), 100))
   except ValueError:
     return jsonify({"error": "limit must be an integer"}), 400
+  p = None
   conn = None
+  had_error = False
   try:
-    conn = get_conn()
+    p = get_pool()
+    conn = p.getconn()
     ensure_table(conn)
     with conn.cursor() as cur:
       cur.execute("SELECT COUNT(*) FROM calc_history")
@@ -129,10 +156,10 @@ def history():
         "items": items,
     })
   except psycopg2.Error as err:
+    had_error = True
     return jsonify({"error": "database error", "detail": str(err)}), 503
   finally:
-    if conn is not None:
-      conn.close()
+    release_conn(p, conn, rollback=had_error)
 
 
 @app.post("/calculate")
@@ -157,9 +184,12 @@ def calculate():
   record_id = None
   saved = False
   db_error = None
+  p = None
   conn = None
+  had_error = False
   try:
-    conn = get_conn()
+    p = get_pool()
+    conn = p.getconn()
     ensure_table(conn)
     with conn.cursor() as cur:
       cur.execute(
@@ -174,10 +204,10 @@ def calculate():
     conn.commit()
     saved = True
   except psycopg2.Error as err:
+    had_error = True
     db_error = str(err)
   finally:
-    if conn is not None:
-      conn.close()
+    release_conn(p, conn, rollback=had_error)
 
   resp = {
       "record_id": record_id,

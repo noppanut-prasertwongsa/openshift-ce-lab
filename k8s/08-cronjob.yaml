@@ -1,0 +1,101 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: calc-ops-agent
+spec:
+  suspend: true
+  schedule: "*/2 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 60
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app: calc-ops-agent
+            role: client
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: agent
+              image: registry.access.redhat.com/ubi9/python-311:latest
+              command:
+                - python3
+                - -u
+                - -c
+                - |
+                  import collections
+                  import json
+                  import sys
+                  import time
+                  import urllib.request
+
+                  BASE_URL = "http://api1:5001"
+                  P95_THRESHOLD_MS = 1000.0
+
+                  def fetch_json(url):
+                    t0 = time.perf_counter()
+                    with urllib.request.urlopen(url, timeout=10) as resp:
+                      return json.loads(resp.read().decode("utf-8")), (time.perf_counter() - t0) * 1000
+
+                  try:
+                    canary, canary_ms = fetch_json(f"{BASE_URL}/add-numbers?a=100&b=23&burn=50000")
+                    hist_resp, _ = fetch_json(f"{BASE_URL}/history?limit=100")
+                  except Exception as err:
+                    print(f"[ALERT] End-to-end check failed: {err}", flush=True)
+                    sys.exit(1)
+
+                  calc = canary.get("calculation", {})
+                  saved = bool(calc.get("saved_to_db", False))
+                  hist = hist_resp.get("history", {})
+                  items = hist.get("items", [])
+
+                  elapsed_list = sorted(float(x.get("elapsed_ms", 0)) for x in items)
+                  p50 = elapsed_list[len(elapsed_list) // 2] if elapsed_list else 0.0
+                  p95 = elapsed_list[min(len(elapsed_list) - 1, int(len(elapsed_list) * 0.95))] if elapsed_list else 0.0
+                  max_ms = elapsed_list[-1] if elapsed_list else 0.0
+                  pods = collections.Counter(x.get("api2_pod", "unknown") for x in items)
+
+                  reasons = []
+                  if not saved:
+                    reasons.append("canary write was not saved to postgres")
+                  if canary_ms > P95_THRESHOLD_MS:
+                    reasons.append(f"canary latency {canary_ms:.1f}ms > {P95_THRESHOLD_MS}ms")
+                  if p95 > P95_THRESHOLD_MS:
+                    reasons.append(f"db p95 elapsed_ms {p95:.1f}ms > {P95_THRESHOLD_MS}ms")
+
+                  status = "ALERT" if reasons else "HEALTHY"
+                  report = {
+                      "status": status,
+                      "canary_record_id": calc.get("record_id"),
+                      "canary_e2e_ms": round(canary_ms, 2),
+                      "history_total_rows": hist.get("total_rows", 0),
+                      "sample_size": len(items),
+                      "api2_compute_p50_ms": round(p50, 2),
+                      "api2_compute_p95_ms": round(p95, 2),
+                      "api2_compute_max_ms": round(max_ms, 2),
+                      "pods_in_sample": dict(pods),
+                      "reasons": reasons,
+                  }
+
+                  print(f"[{status}] Automated Ops Agent Report", flush=True)
+                  print(json.dumps(report, indent=2, ensure_ascii=False), flush=True)
+                  if not saved:
+                    sys.exit(1)
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 100m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                runAsNonRoot: true
+                capabilities:
+                  drop: ["ALL"]
+                seccompProfile:
+                  type: RuntimeDefault

@@ -1,0 +1,95 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: load-test-phase5
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: load-test
+        role: client
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: loadgen
+          image: registry.access.redhat.com/ubi9/python-311:latest
+          command:
+            - python3
+            - -u
+            - -c
+            - |
+              import collections
+              import concurrent.futures
+              import json
+              import threading
+              import time
+              import urllib.request
+
+              URL = "http://api1:5001/add-numbers?a=1&b=2&burn=300000"
+              WORKERS = 6
+              DURATION = 90
+
+              lock = threading.Lock()
+              latencies = []
+              pod_hits = collections.Counter()
+              ok = 0
+              errors = 0
+              stop_at = time.time() + DURATION
+
+              def worker():
+                global ok, errors
+                while time.time() < stop_at:
+                  t0 = time.perf_counter()
+                  try:
+                    with urllib.request.urlopen(URL, timeout=15) as resp:
+                      body = json.loads(resp.read().decode("utf-8"))
+                    dt = (time.perf_counter() - t0) * 1000
+                    pod = body.get("calculation", {}).get("api2_pod", "unknown")
+                    with lock:
+                      ok += 1
+                      latencies.append(dt)
+                      pod_hits[pod] += 1
+                  except Exception:
+                    with lock:
+                      errors += 1
+
+              print(f"Starting load test: {WORKERS} workers for {DURATION}s -> {URL}", flush=True)
+              start = time.time()
+              with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as ex:
+                futs = [ex.submit(worker) for _ in range(WORKERS)]
+                while time.time() < stop_at:
+                  time.sleep(10)
+                  with lock:
+                    n = len(latencies)
+                    recent = sorted(latencies[-30:]) if n else [0]
+                    p50 = recent[len(recent) // 2]
+                    p95 = recent[min(len(recent) - 1, int(len(recent) * 0.95))]
+                    print(f"[{int(time.time() - start):2d}s] ok={ok} err={errors} pods_seen={len(pod_hits)} recent_p50={p50:.0f}ms recent_p95={p95:.0f}ms", flush=True)
+                for f in futs:
+                  f.result()
+
+              elapsed = time.time() - start
+              s = sorted(latencies) if latencies else [0]
+              p50 = s[len(s) // 2]
+              p95 = s[min(len(s) - 1, int(len(s) * 0.95))]
+              print("\n=== LOAD TEST SUMMARY ===", flush=True)
+              print(f"Elapsed : {elapsed:.1f}s | OK: {ok} | Errors: {errors} | RPS: {ok / elapsed:.2f}", flush=True)
+              print(f"Latency : p50={p50:.1f}ms | p95={p95:.1f}ms | max={s[-1]:.1f}ms", flush=True)
+              print("Requests per api2 pod:", flush=True)
+              for pod, cnt in pod_hits.most_common():
+                print(f"  {pod}: {cnt} ({cnt * 100 / max(1, ok):.1f}%)", flush=True)
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault

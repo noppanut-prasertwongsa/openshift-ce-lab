@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+data:
+  ENV_NAME: "ce-lab"
+  API2_URL: "http://api2:5002"

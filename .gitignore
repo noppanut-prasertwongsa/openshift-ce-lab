@@ -1,0 +1,17 @@
+# Secrets & cluster credentials (NEVER commit real secrets!)
+.env
+.env.*
+*secret*.yaml
+!secrets/*.example.yaml
+kubeconfig*
+*.kubeconfig
+*.token
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

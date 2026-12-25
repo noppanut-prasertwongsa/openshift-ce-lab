@@ -128,7 +128,7 @@ def history():
         "showing": len(items),
         "items": items,
     })
-  except Exception as err:
+  except psycopg2.Error as err:
     return jsonify({"error": "database error", "detail": str(err)}), 503
   finally:
     if conn is not None:
@@ -173,7 +173,7 @@ def calculate():
       record_id = cur.fetchone()[0]
     conn.commit()
     saved = True
-  except Exception as err:
+  except psycopg2.Error as err:
     db_error = str(err)
   finally:
     if conn is not None:

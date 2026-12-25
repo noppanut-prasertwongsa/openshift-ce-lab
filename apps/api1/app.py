@@ -49,7 +49,7 @@ def hello_api2():
   try:
     status, data = call_api2("/hello")
     return jsonify({"api1_pod": POD_NAME, "api2_response": data}), status
-  except Exception as err:
+  except (requests.RequestException, ValueError) as err:
     return jsonify({"error": "cannot reach api2", "detail": str(err)}), 502
 
 
@@ -59,7 +59,7 @@ def history():
   try:
     status, data = call_api2(f"/history?limit={limit}")
     return jsonify({"api1_pod": POD_NAME, "history": data}), status
-  except Exception as err:
+  except (requests.RequestException, ValueError) as err:
     return jsonify({"error": "cannot reach api2", "detail": str(err)}), 502
 
 
@@ -79,7 +79,7 @@ def add_numbers():
   try:
     status, data = call_api2("/calculate", method="POST", payload=payload)
     return jsonify({"api1_pod": POD_NAME, "calculation": data}), status
-  except Exception as err:
+  except (requests.RequestException, ValueError) as err:
     return jsonify({"error": "cannot reach api2", "detail": str(err)}), 502
 
 

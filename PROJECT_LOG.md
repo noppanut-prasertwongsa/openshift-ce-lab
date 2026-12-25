@@ -1,17 +1,48 @@
 # Project Log — openshift-ce-lab
 
-## ClickOps Baseline (OpenShift Web Console)
-- **Quota & InitContainer lesson:** `api2` effective `limits.memory` was `256Mi` (not `128Mi`) because `initContainer` had `limits.memory: 256Mi` → total `1408Mi`.
-- **Storage & Self-Healing:** Deleting the `postgres` Pod (`0/1 → 1/1`) preserved all rows on `postgres-pvc` (`ocs-storagecluster-ceph-rbd`, RWO + `Recreate`).
-- **Zero-Trust NetworkPolicy:** Verified from `api1` Terminal → `api2:5002` returned `API2 OK`, `postgres:5432` returned `TimeoutError`.
-- **HPA & Load Test (6 workers, 90s, `burn=300000`):**
+## Phase 1–6 (ClickOps Baseline — Project `ce-lab`)
+- **Quota & `initContainer` lesson:** `api2` effective `limits.memory` was `256Mi` (not `128Mi`) because `initContainer` requested `limits.memory: 256Mi` → total `1408Mi` (with 3 `api2` pods).
+- **Storage & Self-Healing:** Deleting `postgres` Pod (`0/1 → 1/1`) preserved all rows on `postgres-pvc` (`ocs-storagecluster-ceph-rbd`, RWO + `Recreate`).
+- **Ingress `NetworkPolicy`:** Verified from `api1` → `api2:5002` (`API2 OK`), `postgres:5432` (`TimeoutError`).
+- **HPA (1→5) & Load Test (6 workers, 90s, `burn=300000`):**
   - `857 OK / 0 Errors` | Overall `9.48 RPS` (`p50=416.8ms`, `p95=1895.9ms`, `max=2704.7ms`)
-  - Cold-start (`0–30s`, 1 pod): `p50 ≈ 1,794ms`, `~3.2 RPS`
-  - Scaled (`50–90s`, 4–5 pods): `p50 ≈ 293–424ms`, `~14.7 RPS` (~6× faster!)
-- **Automation (`calc-ops-agent` CronJob):** Verified `[HEALTHY]` report (`862 rows`, `canary_e2e_ms=187.87ms`, all 5 `api2` pods sampled).
-- **BuildConfig Lesson (`ce-build-lab`):** `Connection refused` vs `TimeoutError` → Flask listens on container port `5000`, so `Service` uses `port: 5001/5002` → `targetPort: 5000`.
+  - Cold-start (`0–30s`, 1 pod): `recent_p50 ≈ 1794–1796ms`, `~3.2 RPS`
+  - Scaled (`50–90s`, 4–5 pods): `recent_p50 ≈ 293–424ms`, `~14.7 RPS` (~6× faster), `recent_p95 ≈ 726–747ms`
+  - Pod hits: `v52ss` 286 (33.4%), `h5k78` 160 (18.7%), `7nznr` 149 (17.4%), `z4sjc` 142 (16.6%), `bdlm6` 120 (14.0%)
+- **Automation (`calc-ops-agent` CronJob):** `[HEALTHY]`, `history_total_rows=862`, `canary_e2e_ms=187.87ms`.
+- **`ce-build-lab` (`port` vs `targetPort`):** `Connection refused` fixed by mapping `Service port 5001/5002 → targetPort 5000`.
 
-## Level 1 — CLI + IaC (VS Code + `oc` + Git)
-- Moved all manifests into `k8s/` without hardcoded namespaces.
-- Kept secrets out of Git (`secrets/secret.example.yaml` + `.gitignore`).
-- Verification: deploy fresh namespace using `oc create secret` + `oc apply -f k8s/`.
+## Level 1 — CLI + IaC (Project `ce-lab-iac`)
+- Deployed 19 resources in one command (`oc apply -n ce-lab-iac -f k8s/`) with secrets kept out of Git.
+- Baseline quota (3 pods): `limits.memory = 896Mi`.
+- `ops-check-1`: `[HEALTHY]`, `canary_e2e_ms=206.22ms`, `record_id=1`.
+
+## Level 2 — Container Images (`apps/` + `Dockerfile` + `gunicorn`)
+- Replaced `ConfigMap` code & `initContainer` with Red Hat UBI9 Python images + `gunicorn` on port `5000`.
+- BuildConfig duration: `~6m 12s` (`api2-1`), `~6m 10s` (`api1-1`).
+- **`limits.memory` dropped `896Mi → 768Mi`** (`-128Mi` per `api2` pod, `-640Mi` at 5 pods).
+- `ops-check-2`: `[HEALTHY]`, `canary_e2e_ms=167.24ms`, `record_id=2` (row 1 persisted across upgrade).
+
+## Level 3A — GitHub Actions CI
+- Pipeline: `ruff` → `pytest` → `pip-audit` → matrix Docker build & push to `ghcr.io`.
+- First run failed cleanly on `ruff` (`BLE001` blind `Exception` catches, 5 errors) → refactored to `requests.RequestException` & `psycopg2.Error`.
+- Second run: green in `1m 58s` (~6× faster image build than on-cluster).
+
+## Level 3B — GitHub Actions CD
+- Created least-privilege `ServiceAccount: github-deployer` (`edit` role scoped to `ce-lab-iac`) + stored `OPENSHIFT_SERVER` & `OPENSHIFT_TOKEN` in GitHub Secrets.
+- 4 green jobs in `2m 11s`; immutable commit SHA tag (`121fd232...`) deployed; verified `version: "v3-cd"` and `record_id=3`.
+
+## Level 4A — DB Connection Pool
+- Replaced per-request `psycopg2.connect()` with lazy `ThreadedConnectionPool(1..5)` + safe `rollback()` on error.
+- 10 sequential requests succeeded (`elapsed_ms: 0.1–0.22ms`, `record_id 4–13`).
+- Verified pooled connection in `pg_stat_activity`: `10.128.2.175 | idle | COMMIT`; `max_connections = 100`.
+
+## Level 4B — RBAC Least Privilege
+- Created `ServiceAccount: ops-reader` bound to namespace `Role` (`pods`, `pods/log` read-only).
+- Verified with `oc auth can-i`: `get pods` (`yes`), `get pods/log` (`yes`), `get secrets` (`no`), `delete pods` (`no`), cross-namespace `ce-lab` (`no`).
+- Set `automountServiceAccountToken: false` on `api1`, `api2`, `postgres`; verified token path missing in `api1`.
+
+## Level 4C — Zero-Trust Egress `NetworkPolicy`
+- Added `default-deny-egress` + explicit egress rules (`openshift-dns:5353`, `role: client → api1:5000`, `api1 → api2:5000`, `api2 → postgres:5432`, `postgres` zero egress).
+- Verified `ops-check-4c`: `[HEALTHY]`, `history_total_rows=14` (5 distinct `api2` pods preserved in DB history).
+- Verified from `api1`: `api2:5002` (`API2 OK`), `https://example.com` (`[Errno 101] Network is unreachable`).

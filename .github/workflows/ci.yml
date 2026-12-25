@@ -3,8 +3,17 @@ name: CI - Lint, Test, Scan & Build
 on:
   push:
     branches: [main]
+    paths:
+      - "apps/**"
+      - "tests/test_apps.py"
+      - ".github/workflows/ci.yml"
   pull_request:
     branches: [main]
+    paths:
+      - "apps/**"
+      - "tests/test_apps.py"
+      - ".github/workflows/ci.yml"
+
 
 permissions:
   contents: read

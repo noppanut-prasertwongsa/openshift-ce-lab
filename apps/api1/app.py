@@ -2,9 +2,10 @@ import os
 import socket
 
 import requests
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, render_template, request
 
-app = Flask(__name__)
+TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
+app = Flask(__name__, template_folder=TEMPLATE_DIR)
 
 API2_URL = os.environ.get("API2_URL", "http://api2:5002").rstrip("/")
 API_KEY = os.environ.get("INTERNAL_API_KEY", "")
@@ -27,15 +28,21 @@ def health():
   return jsonify({"status": "ok", "service": "api1", "pod": POD_NAME})
 
 
+@app.get("/ui")
+def ui():
+  return render_template("index.html")
+
+
 @app.get("/")
 def index():
   return jsonify({
-      "version": "v3-cd",
+      "version": "v5-ui",
       "service": "api1",
       "env": ENV_NAME,
       "pod": POD_NAME,
       "api2_url": API2_URL,
       "endpoints": [
+          "/ui",
           "/health",
           "/call-api2",
           "/add-numbers?a=5&b=7",

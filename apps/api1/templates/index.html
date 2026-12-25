@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenShift CE Lab — Web UI</title>
+  <style>
+    :root {
+      --bg: #f4f6fa; --card: #ffffff; --text: #161616; --muted: #525252;
+      --primary: #0f62fe; --primary-hover: #0353e9; --border: #dde1e6;
+      --ok-bg: #defbe6; --ok-text: #0e6027; --err-bg: #fff1f1; --err-text: #a2191f;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    .container { max-width: 820px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+    h1 { font-size: 1.4rem; margin: 0; }
+    .badge { font-size: 0.78rem; padding: 4px 10px; border-radius: 999px; background: var(--ok-bg); color: var(--ok-text); font-weight: 600; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: var(--muted); }
+    input { width: 120px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 0.95rem; }
+    button { padding: 9px 16px; border: none; border-radius: 6px; background: var(--primary); color: #fff; font-weight: 600; cursor: pointer; }
+    button:hover { background: var(--primary-hover); }
+    button.secondary { background: #e0e0e0; color: #161616; }
+    #result { margin-top: 12px; padding: 10px 12px; border-radius: 6px; font-size: 0.9rem; display: none; }
+    #result.ok { display: block; background: var(--ok-bg); color: var(--ok-text); }
+    #result.err { display: block; background: var(--err-bg); color: var(--err-text); }
+    .meta { font-size: 0.82rem; color: var(--muted); margin-top: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin-top: 10px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .mono { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>OpenShift CE Lab</h1>
+        <div class="meta">Web UI → API1 → API2 (HPA + DB Pool) → PostgreSQL (PVC)</div>
+      </div>
+      <span id="status-badge" class="badge">Checking...</span>
+    </header>
+
+    <div class="card">
+      <strong>Calculator (POST /add-numbers)</strong>
+      <form id="calc-form" class="row" style="margin-top: 12px;">
+        <label>A <input id="a" type="number" step="any" value="15" required></label>
+        <label>B <input id="b" type="number" step="any" value="27" required></label>
+        <label>CPU Burn <input id="burn" type="number" min="0" max="5000000" value="0"></label>
+        <button type="submit">Calculate &amp; Save</button>
+      </form>
+      <div id="result"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong>Calculation History (<span id="total-rows">-</span> rows)</strong>
+        <button id="refresh-btn" class="secondary" type="button">Refresh</button>
+      </div>
+      <div id="history-meta" class="meta"></div>
+      <table>
+        <thead>
+          <tr><th>ID</th><th>Formula</th><th>Elapsed</th><th>API2 Pod</th></tr>
+        </thead>
+        <tbody id="history-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const resultEl = document.getElementById("result");
+    const badgeEl = document.getElementById("status-badge");
+    const totalEl = document.getElementById("total-rows");
+    const metaEl = document.getElementById("history-meta");
+    const bodyEl = document.getElementById("history-body");
+
+    function showResult(text, ok) {
+      resultEl.textContent = text;
+      resultEl.className = ok ? "ok" : "err";
+    }
+
+    async function loadStatus() {
+      try {
+        const res = await fetch("/");
+        const data = await res.json();
+        badgeEl.textContent = `${data.version || "ok"} | ${data.pod}`;
+      } catch {
+        badgeEl.textContent = "API1 unreachable";
+      }
+    }
+
+    async function loadHistory() {
+      const res = await fetch("/history?limit=15");
+      const data = await res.json();
+      if (!res.ok) {
+        metaEl.textContent = `Error loading history: ${data.error || res.status}`;
+        return;
+      }
+      const hist = data.history || {};
+      totalEl.textContent = hist.total_rows ?? 0;
+      metaEl.textContent = `Served by API1: ${data.api1_pod} | API2: ${hist.api2_pod}`;
+      bodyEl.replaceChildren();
+      for (const item of hist.items || []) {
+        const tr = document.createElement("tr");
+        const cells = [
+          String(item.id),
+          `${item.a} + ${item.b} = ${item.result}`,
+          `${item.elapsed_ms} ms`,
+          item.api2_pod,
+        ];
+        cells.forEach((val, idx) => {
+          const td = document.createElement("td");
+          td.textContent = val;
+          if (idx === 3) td.className = "mono";
+          tr.appendChild(td);
+        });
+        bodyEl.appendChild(tr);
+      }
+    }
+
+    document.getElementById("calc-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const payload = {
+        a: Number(document.getElementById("a").value),
+        b: Number(document.getElementById("b").value),
+        burn: Number(document.getElementById("burn").value) || 0,
+      };
+      try {
+        const res = await fetch("/add-numbers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showResult(`Error: ${data.error || res.status}`, false);
+          return;
+        }
+        const c = data.calculation;
+        showResult(
+          `#${c.record_id}: ${c.a} + ${c.b} = ${c.result} (${c.elapsed_ms} ms) — saved=${c.saved_to_db} | API2 pod: ${c.api2_pod}`,
+          true
+        );
+        await loadHistory();
+      } catch (err) {
+        showResult(`Network error: ${err.message}`, false);
+      }
+    });
+
+    document.getElementById("refresh-btn").addEventListener("click", loadHistory);
+    loadStatus();
+    loadHistory();
+  </script>
+</body>
+</html>

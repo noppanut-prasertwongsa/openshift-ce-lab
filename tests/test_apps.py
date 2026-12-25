@@ -46,3 +46,9 @@ def test_api2_requires_api_key():
   resp_ok = client.get("/hello", headers={"X-API-Key": "ci-test-key"})
   assert resp_ok.status_code == 200
   assert resp_ok.get_json()["message"] == "Hello from API2!"
+
+def test_api1_ui():
+  client = api1_app.test_client()
+  resp = client.get("/ui")
+  assert resp.status_code == 200
+  assert b"OpenShift CE Lab" in resp.data

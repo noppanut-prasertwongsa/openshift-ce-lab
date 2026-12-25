@@ -4,8 +4,6 @@ metadata:
   name: api2
   labels:
     app: api2
-  annotations:
-    image.openshift.io/triggers: '[{"from":{"kind":"ImageStreamTag","name":"api2:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"api2\")].image"}]'
 spec:
   replicas: 1
   selector:
@@ -18,7 +16,7 @@ spec:
     spec:
       containers:
         - name: api2
-          image: api2:latest
+          image: ghcr.io/noppanut-prasertwongsa/openshift-ce-lab-api2:latest
           ports:
             - name: http
               containerPort: 5000

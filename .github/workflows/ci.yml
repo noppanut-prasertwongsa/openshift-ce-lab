@@ -77,3 +77,27 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  deploy-to-openshift:
+    name: Deploy to OpenShift (ce-lab-iac)
+    needs: build-and-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install oc CLI
+        run: |
+          curl -sSL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz \
+            | sudo tar -xz -C /usr/local/bin oc
+
+      - name: Log in to OpenShift
+        run: |
+          oc login --server="${{ secrets.OPENSHIFT_SERVER }}" \
+            --token="${{ secrets.OPENSHIFT_TOKEN }}" \
+            --insecure-skip-tls-verify=true
+
+      - name: Deploy new commit images & wait for rollout
+        run: |
+          oc set image deployment/api1 api1=ghcr.io/${{ github.repository }}-api1:${{ github.sha }} -n ce-lab-iac
+          oc set image deployment/api2 api2=ghcr.io/${{ github.repository }}-api2:${{ github.sha }} -n ce-lab-iac
+          oc rollout status deployment/api1 -n ce-lab-iac --timeout=120s
+          oc rollout status deployment/api2 -n ce-lab-iac --timeout=120s

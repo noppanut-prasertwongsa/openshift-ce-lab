@@ -30,6 +30,7 @@ def health():
 @app.get("/")
 def index():
   return jsonify({
+      "version": "v3-cd",
       "service": "api1",
       "env": ENV_NAME,
       "pod": POD_NAME,

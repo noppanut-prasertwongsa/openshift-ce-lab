@@ -46,3 +46,18 @@
 - Added `default-deny-egress` + explicit egress rules (`openshift-dns:5353`, `role: client → api1:5000`, `api1 → api2:5000`, `api2 → postgres:5432`, `postgres` zero egress).
 - Verified `ops-check-4c`: `[HEALTHY]`, `history_total_rows=14` (5 distinct `api2` pods preserved in DB history).
 - Verified from `api1`: `api2:5002` (`API2 OK`), `https://example.com` (`[Errno 101] Network is unreachable`).
+
+## Level 5 — Web UI, Trivy Scan, Benchmark Comparison & Webhook Alert
+- **Trivy Image Scan (`d22b275`):** Added `aquasecurity/trivy-action@v0.36.0` (pinned clean tag, `CRITICAL,HIGH`, `ignore-unfixed: true`, report mode `exit-code: '0'`).
+- **Load Test Before vs After (6 workers, 90s, `burn=300000`):**
+  - `ce-lab` (ConfigMap + `initContainer` + no DB pool): `857 OK / 0 err`, `9.48 RPS` overall (`14.50 RPS` at `60–90s`), cold `p50 ≈ 1,794ms`, scaled `p50 ≈ 358–424ms`, overall `p50=416.8ms`, `p95=1,895.9ms`, `max=2,704.7ms`.
+  - `ce-lab-iac` (`Dockerfile` + `gunicorn` + `ThreadedConnectionPool` + Zero-Trust): **`1,086 OK / 0 err`** (`+26.7%`), **`12.03 RPS`** overall (**`19.83 RPS`** at `60–90s`, `+36.8%`), cold `p50 ≈ 1,000ms` (`~44%` faster), scaled `p50 ≈ 149–294ms`, overall `p50=338.4ms`, `p95=1,305.6ms` (`-31.1%`), `max=1,779.7ms` (`-34.2%`).
+  - New `api2` pod boot (`Pending → 1/1 Ready`): **`13–15s`**.
+  - Pod hits: `pfpjm` 437 (40.2%), `g52bk` 182 (16.8%), `wf257` 159 (14.6%), `9sr6h` 157 (14.5%), `df6nr` 151 (13.9%).
+- **Air-gapped Web UI (`/ui`, `v5-ui`):** Added `apps/api1/templates/index.html` (no external CDN, XSS-safe `textContent`) + `test_api1_ui` in `pytest`. Verified live with `1,100` existing rows and created `#1101: 15 + 27 = 42` (`2.22 ms`, `saved=true`).
+- **Webhook Alert Pattern (`k8s/11-webhook-demo.yaml`):** Added `alert-sink` (`Service :8080 → :5000`, `automountServiceAccountToken: false`), `webhook-secret` (outside Git), and scoped `NetworkPolicy` (`role: client → alert-sink:5000` only; `api1/api2/postgres` remain blocked from external egress). Verified `{"received":true}` and `[WEBHOOK RECEIVED] {"status": "HEALTHY", "total_rows": 1101, ...}`.
+
+## Next Cluster Restore Notes
+- Move `k8s/03b-build.yaml` out of `k8s/` before applying (builds now run in GitHub Actions → `ghcr.io`).
+- Create `app-secret`, `postgres-secret`, and `webhook-secret` before `oc apply -n ce-lab-iac -f k8s/`.
+- Update `OPENSHIFT_SERVER` & `OPENSHIFT_TOKEN` GitHub Secrets with a new `github-deployer` SA token.

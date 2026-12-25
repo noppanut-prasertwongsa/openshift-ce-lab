@@ -61,3 +61,11 @@
 - Move `k8s/03b-build.yaml` out of `k8s/` before applying (builds now run in GitHub Actions → `ghcr.io`).
 - Create `app-secret`, `postgres-secret`, and `webhook-secret` before `oc apply -n ce-lab-iac -f k8s/`.
 - Update `OPENSHIFT_SERVER` & `OPENSHIFT_TOKEN` GitHub Secrets with a new `github-deployer` SA token.
+
+## Bonus Chaos & Enterprise Ops (Post-Expiry Sandbox)
+- **Rollback & DNS Debugging:** Set `API2_URL=http://wrong-host:9999` → verified `502 NameResolutionError` → recovered in 1 command via `oc rollout undo deploy/api1` (`revisionHistoryLimit: 10`).
+- **OOMKilled (`Exit Code: 137`):** Triggered via `20Mi` limit allocating `60MB`; observed CRI-O reporting `Reason: Error` with `Exit Code: 137` (same-second kill — always check exit code, not just status text).
+- **Kustomize & Server Dry-Run:** Replaced deprecated `commonLabels` (caught immutable `spec.selector` by `oc diff -k`, missed by `--dry-run=client`) with `labels` (`includeSelectors: false`, `includeTemplates: false`); verified all 28 resources via `oc apply -k k8s/ --dry-run=server`.
+- **CloudNativePG HA Operator (`ha-db-test`):** Deployed `instances: 2` (`ha-pg-1` on `worker-3`, `ha-pg-2` on `worker-1`, separate Ceph RBD PVCs). Verified streaming replication (`pg_is_in_recovery()` = `t/f`), deleted primary `ha-pg-1` → `ha-pg-2` promoted + `ha-pg-rw` switched IP (`10.128.2.222 → 10.131.0.203`) → `ha-pg-1` rejoined as replica in `15s` with both rows preserved (`id: 1 → 34` due to WAL sequence batch caching).
+- **Capacity & StatefulSet Troubleshooting:** Diagnosed `FailedScheduling: Insufficient cpu` while real usage (`oc adm top nodes`) was only `17–26%` (over-requested `requests.cpu`). Fixed via right-sizing `ArgoCD` CR (`250m → 50m`) + deleting stuck `Pending` `StatefulSet` pod `openshift-gitops-application-controller-0` (`13s` to Ready).
+- **OpenShift GitOps (Argo CD, `ce-lab-gitops`):** Pull-based sync from GitHub `main` (`k8s/kustomization.yaml`) with 3 secrets created outside Git. Proved `selfHeal: true` (`service/api1` recreated automatically). Fixed `forbidden` on `ResourceQuota`/`LimitRange` with least-privilege `Role`/`RoleBinding` (`argocd-quota-manager`) → **28/28 `Synced + Healthy`** (`f5c7628`). Verified auto-sync of `ENV_NAME: ce-lab-gitops` (`e7c32e3`) and demonstrated the `ConfigMap → env` pod-restart gotcha.

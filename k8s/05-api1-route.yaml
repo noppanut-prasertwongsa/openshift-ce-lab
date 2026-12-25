@@ -14,6 +14,7 @@ spec:
       labels:
         app: api1
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: api1
           image: ghcr.io/noppanut-prasertwongsa/openshift-ce-lab-api1:latest

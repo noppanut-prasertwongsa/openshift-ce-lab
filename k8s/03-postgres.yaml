@@ -27,6 +27,7 @@ spec:
       labels:
         app: postgres
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: postgres
           image: quay.io/sclorg/postgresql-15-c9s:latest
